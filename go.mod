@@ -33,7 +33,7 @@ require (
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
 	gorm.io/plugin/prometheus v0.1.0
-	k8s.io/apimachinery v0.38.0-beta.0
+	k8s.io/apimachinery v0.39.0-alpha.0
 	k8s.io/client-go v0.38.0-beta.0
 	tailscale.com v1.106.4
 	within.website/x v1.31.0
