@@ -1,0 +1,165 @@
+---
+title: "Bullying works"
+desc: "Turns out you can in fact limit Google Chrome to 16Gi of ram with systemd slices"
+date: 2026-12-13
+---
+
+I'm running into a problem fairly constantly when I'm doing raiding: my tower keeps running out of memory, causing it to swap thrash, which makes every process on the system hang for no reason, which makes me have to hard shutdown the machine, which makes me get kicked from the party for being AFK because my motherboard is terrible and doesn't save all the memory training settings on reboot.
+
+<Conv name="Cadey" mood="coffee">
+  Has this ever happened to you? Has this **ever** happened to you?
+</Conv>
+
+I realize this is fairly self-inflicted but it's made me wonder if there's an easy way to bully Chrome and VS Code into not drinking up all the ram like 128Gi of it isn't CA$5000. Out of desperation, I tried to summon summon the [XKCD 386 effect](https://xkcd.com/386/) by posting to Bluesky/Mastodon:
+
+<center>
+  <blockquote
+    class="bluesky-embed"
+    data-bluesky-uri="at://did:plc:e5nncb3dr5thdkjir5cfaqfe/app.bsky.feed.post/3n442u7u65c2t"
+    data-bluesky-cid="bafyreidr4wrdkxgcqs7etcykpvkdl67hbxnnqupfg5q2bqrlgz2vcr6hnq"
+    data-bluesky-embed-color-mode="system"
+  >
+    <p lang="en">
+      why is KDE so shit that you can&#x27;t set a hard ram limit on chrome
+    </p>
+    &mdash; Xe (
+    <a href="https://bsky.app/profile/did:plc:e5nncb3dr5thdkjir5cfaqfe?ref_src=embed">
+      @xeiaso.net
+    </a>
+    ){" "}
+    <a href="https://bsky.app/profile/did:plc:e5nncb3dr5thdkjir5cfaqfe/post/3n442u7u65c2t?ref_src=embed">
+      December 7, 2026 at 2:26 PM
+    </a>
+  </blockquote>
+  <script
+    async
+    src="https://embed.bsky.app/static/embed.js"
+    charset="utf-8"
+  ></script>
+</center>
+
+That cry to the void didn't work. Turns out there is an answer, and it is [systemd slices](https://www.freedesktop.org/software/systemd/man/latest/systemd.slice.html). They let you use the power of kernel control groups to bully processes into playing fair by force.
+
+<Conv name="Numa" mood="smug">
+  Shove that nerd into its corner like you're shoving it into a locker so it
+  can't break free and summon Bahamut or something ridiculous like that.
+</Conv>
+
+## What are systemd slices?
+
+Slices are parent objects for services (eg: sshd/httpd) or scopes (manually started programs managed by systemd). A slice can set a few useful things that helps you constrain ram usage:
+
+- The amount of memory a process group can use (`MemoryMax`)
+- The amount of swap a process group can use (`MemorySwapMax`)
+- The amount of CPU a process group can use (`CPUQuota`)
+- Which CPU cores a process group can use (`AllowedCPUs`)
+
+If you're using KDE or Gnome, every app you launch has already been constrained to its own slice without you even knowing:
+
+```
+$ cat /proc/self/cgroup
+0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-ghostty-surface-transient-135679.scope
+```
+
+So if you want to limit VS Code to only using 16Gi of ram at most, pin it to up to 12 CPU cores, and don't allow it to swap so you can't infinitely swap thrash:
+
+```ini
+# ~/.config/systemd/user/app-vscodelimit.slice
+[Slice]
+MemoryHigh=14G
+MemoryMax=16G
+MemorySwapMax=0
+CPUQuota=1200%
+AllowedCPUs=1,2,3,4,5,6,7,8,9,10,11,12
+```
+
+To install it: drop that `.slice` file into `~/.config/systemd/user/app-vscodelimit.slice` and run:
+
+```
+systemctl --user daemon-reload
+```
+
+Then to use them in KDE, you need to make a wrapper script that starts the app process in the right slice using [`systemd-run`](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html):
+
+```sh
+#!/bin/sh
+# ~/.local/bin/launch-memory-limited
+
+set -euo pipefail
+
+case "$1" in
+  /usr/bin/google-chrome-stable) slice=chromelimit; id=com.google.Chrome ;;
+  /usr/share/code/code) slice=vscodelimit; id=com.microsoft.VSCode ;;
+  *) exit 2 ;;
+esac
+
+exec /usr/bin/systemd-run --user --scope --quiet --collect --slice="app-$slice.slice" --unit="app-$id-$$.scope" -- "$@"
+```
+
+And then create `.desktop` launchers that the wrapper script:
+
+<details>
+<summary>long code block</summary>
+
+```ini
+# ~/.local/share/applications/com.microsoft.VSCode.desktop
+[Desktop Entry]
+Name=Visual Studio Code
+Comment=Code Editing. Redefined.
+GenericName=Text Editor
+Exec=/home/xe/.local/bin/launch-memory-limited /usr/share/code/code %F
+Icon=vscode
+Type=Application
+StartupNotify=false
+StartupWMClass=com.microsoft.VSCode
+Categories=TextEditor;Development;IDE;
+MimeType=application/x-code-workspace;
+Actions=new-empty-window;
+Keywords=vscode;
+
+[Desktop Action new-empty-window]
+Name=New Empty Window
+Name[cs]=Nové prázdné okno
+Name[de]=Neues leeres Fenster
+Name[es]=Nueva ventana vacía
+Name[fr]=Nouvelle fenêtre vide
+Name[it]=Nuova finestra vuota
+Name[ja]=新しい空のウィンドウ
+Name[ko]=새 빈 창
+Name[ru]=Новое пустое окно
+Name[zh_CN]=新建空窗口
+Name[zh_TW]=開新空視窗
+Exec=/home/xe/.local/bin/launch-memory-limited /usr/share/code/code --new-window %F
+Icon=vscode
+```
+
+</details>
+
+And then drag that `.desktop` launcher to your superbar. Once that is done, voila! You have successfully bullied Chrome or VS Code into only using as much ram as you have allocated.
+
+If processes end up using more than they're allowed to, the kernel notices it's over the limit and invokes the oom killer. This means that your Chrome / VS Code instances suddenly deciding to drink oodles of ram for no reason don't result in you getting swap thrashing while you are fighting raid bosses. They just get killed so you can become a legend.
+
+<center>
+  <blockquote
+    class="bluesky-embed"
+    data-bluesky-uri="at://did:plc:e5nncb3dr5thdkjir5cfaqfe/app.bsky.feed.post/3n44uvyts6c2n"
+    data-bluesky-cid="bafyreifijhheqc74xalwyqz7gwflv4nf6eorgaqdek3mkqzrtwgnypdifm"
+    data-bluesky-embed-color-mode="system"
+  >
+    <p lang="en">
+      <br />
+      <br />
+      <a href="https://bsky.app/profile/did:plc:e5nncb3dr5thdkjir5cfaqfe/post/3n44uvyts6c2n?ref_src=embed">
+        [image or embed]
+      </a>
+    </p>
+    &mdash; Xe (
+    <a href="https://bsky.app/profile/did:plc:e5nncb3dr5thdkjir5cfaqfe?ref_src=embed">
+      @xeiaso.net
+    </a>
+    ){" "}
+    <a href="https://bsky.app/profile/did:plc:e5nncb3dr5thdkjir5cfaqfe/post/3n44uvyts6c2n?ref_src=embed">
+      December 7, 2026 at 10:12 PM
+    </a>
+  </blockquote>
+</center>
