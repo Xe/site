@@ -35,7 +35,7 @@ require (
 	gorm.io/plugin/prometheus v0.1.0
 	k8s.io/apimachinery v0.39.0-alpha.0
 	k8s.io/client-go v0.39.0-alpha.0
-	tailscale.com v1.106.4
+	tailscale.com v1.106.5
 	within.website/x v1.32.0
 )
 
