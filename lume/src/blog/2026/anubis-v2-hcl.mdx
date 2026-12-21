@@ -1,0 +1,754 @@
+---
+title: "Proposal for Anubis v2's configuration parser via HCL"
+desc: "Sometimes if you really want to know what's wrong with a design, post it to your blog and let the angry tweets tell you what's wrong."
+date: 2026-12-21
+---
+
+[Anubis](https://anubis.techaro.lol)' configuration file sucks. If I was willing to bet, it's the single most complicated part of the program. I have been thinking about how to make it better and support nice things like live configuration reloading for a while, and I need feedback on this approach in order to know how bad of an idea it is.
+
+Wherever you see this posted, leave comments or [email me](/contact/).
+
+## Introduction
+
+If you look at [the `config` folder](https://github.com/TecharoHQ/anubis/tree/main/lib/config) in the codebase, you can directly see how complicated it all is because it _has_ to be. The main interface between Anubis and administrators is that big pile of YAML files that define all the rules, and right now that interface sucks.
+
+Anubis' configuration parsing subsystem has the following flaws that make it unsuitable:
+
+- The policy file started out as a series of internal datastructures that were put into a JSON file (policies v1) and then later moved to a constellation of importable YAML files (policies v2). As such, there is no real way to cleanly reload the policies at runtime. This wasn't an issue for me as I run everything in Kubernetes where changing config causes pods to recycle, which makes the runtime keep things up; but people running Anubis as a native service (EG: via systemd or Windows Server) don't have this luxury and generally want live reloading.
+- When an error is made in policy file evaluation, you are given a vague guess as to where the error actually is and have to figure the rest out yourself. It does not give you filenames and line numbers as I am using a parser that was intended for machine use instead of human use. I have looked into trying to fix this over the years but have failed.
+- Configuration is split between environment variables / flags and the policy file, meaning that administration is more complicated than it needs to be. Given that this is originally out of my [/x/](https://github.com/Xe/x) monorepo where I just used flags/envvars for everything, it makes sense; however reality has advanced and Anubis needs to be made more flexible to handle reality.
+- Some things make you hardcode secrets into the policy file which can cause problems in declarative environments (EG: [TecharoHQ/anubis#1574](https://github.com/TecharoHQ/anubis/issues/1574)).
+
+Overall, this makes a lot of things a lot more complicated than they frankly ought to be. If you are in the platonic solid Kubernetes environment things are rather pleasant, but if you are not then here be monsters.
+
+I propose using [HCL](https://github.com/hashicorp/hcl) instead of YAML for the next version of Anubis. This document will argue why this change needs to be made, why HCL is the least-bad option, the definition of "done", and a list of other breaking changes that are good to slip in here while we're making breaking changes.
+
+In an ideal world, an administrator's Anubis configuration would look something like this:
+
+```hcl
+version = 2
+
+import "builtin:default" {
+  ai_policy = "moderate"
+  honeypot  = true
+}
+
+secret "redis_password" {
+  file = "/run/secrets/redis-password" # mounted secret file
+}
+
+override {
+  disable "rule" "countries-with-aggressive-scrapers" {}
+
+  threshold "moderate-suspicion" {
+    expression = "weight >= 10 && weight < 20"
+
+    challenge "sha256" {
+      difficulty = 17
+    }
+  }
+
+  store "redis" {
+    address = "redis.internal:6379"
+    password = secret.redis_password
+    db = 0
+  }
+}
+```
+
+However getting there will require a significant amount of work.
+
+## Motivation
+
+In order to change a setting in Anubis, administrators must change one or more of the following files:
+
+- The environment variables that Anubis runs under
+- The command line flags used to launch Anubis
+- Any `.env` files that Anubis loads at runtime
+- The `botPolicies.yaml` file that the administrator controls
+- Any other bot policy files that the administrator imports
+- The bot policy files that the Anubis project ships embedded into the binary
+
+Changing these is a process that is fraught with error and easy to mess up. Frustratingly, when something does go wrong, Anubis sends an error message that contains the name of the field that is in error, but not the filename or line number relevant to the error in the first place. This is a bad administrator experience. Administrators also don't have the ability to override settings on things defined in builtin policy files.
+
+Additionally, many settings that should be in the policy file are not due to the scope of Anubis' backwards compatibility promise including administrator configuration and the historical fact that the envvars predated settings in the policy file. In order to fix this, Anubis **MUST** be mainly configurable via the configuration file instead of the current mix of environment variables and policy file.
+
+In order to add settings in Anubis, developers have to choose where to put them. This means you have to have the context to know if something is a policy file setting or a flag/envvar setting. This isn't a clean distinction and many things that should be policy file settings are in flags/envvars because they predate the policy file's existence as it is right now.
+
+Overall, I think that this would result in a better experience for everyone and is well worth the implementation and migration effort.
+
+### Why not keep limping along with YAML?
+
+Maintaining the existing YAML configuration parser would be the least administrator effort and ensure that existing policies/configuration remains usable, but all of the hacks would need to remain and be maintained. Complex CEL expressions remain awkward, importing thresholds (EG: [TecharoHQ/anubis#2194](https://github.com/TecharoHQ/anubis/discussions/2194)) requires a lot of extra implementation and testing effort, and migrating things requires manual effort.
+
+In theory we could limp along with YAML (using a per-token parser instead of the current per-document parser to get better diagnostics), but I think that this is only suitable as a last resort rather than an ideal outcome.
+
+In the end we'd just be reinventing HCL from first principles.
+
+## Why use HCL?
+
+Every configuration language sucks, but [HCL](https://github.com/hashicorp/hcl) has the advantage of being moderately readable to those without extensive experience with it ("glanceability") and the additional advantage of a well-maintained Go package for its parser, formatter, and detailed support for per-block diagnostics.
+
+Here is an example of what an administrator's top level configuration file could look like in this brave new HCL world:
+
+```hcl
+version = 2
+
+server {
+  bind = ":8923"
+}
+
+proxy {
+  target = "http://localhost:3000"
+}
+
+policy {
+  include "builtin:meta/default-config.hcl" {}
+}
+
+thresholds {
+  include "builtin:meta/thresholds/default.hcl" {}
+}
+```
+
+This would also let us clean up bot and threshold definitions such that redundant `action` declarations are removed:
+
+```hcl
+rule "generic-browser" {
+  user_agent_regex = "Mozilla|Opera"
+  weight           = 10
+}
+
+rule "known-scraper" {
+  user_agent_regex = "(?i:AnnoyingScraper)"
+  action           = "DENY"
+}
+
+rule "suspicious-browser" {
+  user_agent_regex = "(?i:bot|crawler)"
+
+  challenge "sha256" {
+    difficulty = 16
+  }
+}
+```
+
+The configuration compiler would infer the `WEIGH` action from the `weight` setting and `CHALLENGE` from a `challenge` block. This would also extend to thresholds. This is also a good time to rename each policy rule to being a `rule` instead of just being a "bot" definition.
+
+Additionally, HCL supports heredocs, making it easier to write complicated expressions:
+
+```hcl
+rule "domain-fronting" {
+  action = "DENY"
+  expression = <<-CEL
+    "X-Tls-Sni-Name" in headers &&
+    headers["X-Tls-Sni-Name"] != "" &&
+    headers["X-Tls-Sni-Name"] != host
+  CEL
+}
+```
+
+### Include/Import
+
+Currently importing has two semantic definitions in Anubis that are slightly muddied. They let you read from data embedded into the binary (from the name `(data)`, which has been a source of confusion as people don't realize that it's reading from the binary) or the disk. In order to simplify this, I propose separating this into two separate actions:
+
+- `include`: load files from the disk or builtin policy files and parse them into the block you're currently in. This would let administrators load and manage their policies as they see fit. The builtin policy files would be managed as they are currently.
+- `import`: load a named embedded policy collection. This would let the Anubis project manage named policy collections without the exact filenames being part of the public API.
+
+Example syntax:
+
+```hcl
+policy {
+  # Don't fail if these files aren't on the disk
+  include "/etc/anubis/poilcies.d/pre/*.hcl" {
+    optional = true
+  }
+
+  include "builtin:meta/default-config.hcl" {}
+
+  # Named collection for known AI agents such as Claude Code or ChatGPT
+  import "builtin:ai-agents" {}
+
+  include "/etc/anubis/policies.d/*.hcl" {}
+}
+```
+
+The implementation must preserve the order of declarations after imports are expanded. For example:
+
+```hcl
+policy {
+  rule "first" {
+    path_regex = "^/healthz$"
+    action     = "ALLOW"
+  }
+
+  include "policies.d/*.hcl" {}
+
+  rule "last" {
+    user_agent_regex = "Mozilla"
+    weight           = 10
+  }
+}
+```
+
+Must evaluate in this order:
+
+```text
+rule first
+all rules in policies.d/10-example.hcl
+all rules in policies.d/20-example.hcl
+rule last
+```
+
+Include and import **MUST** be able to work at the top level:
+
+```hcl
+version = 2
+
+include "/etc/anubis/gitea/conf.d/*.hcl" {
+  optional = true
+}
+```
+
+#### Composition contract
+
+Including files should composed like this:
+
+1. Parse each file independently. Load its definitions into application defined types and insert those into the enclosing scope at the include position. Maintain source file and range for each declaration.
+2. The "type" of each fragment should be done semantically at the include scope. If you do a root level `include`, the configuration parser should treat those files as if they were additional blocks defined at the top level. If you `include` in a `policy` or `threshold` block, the configuration parser should treat those files as additional lines in those blocks.
+3. Resolve relative paths against the including file. An embedded fragment stays in the embedded filesystem. For migration simplicity, Anubis is allowed to import things anywhere from the filesystem. If you don't want Anubis to read from given paths, don't make them available to the Anubis process using existing service lockdown mechanisms.
+4. Support single files and nonrecursive globs on both local and embedded filesystems, EG `include "builtin:crawlers/*.hcl" {}`.
+5. Preserve natural filename sorting with a deterministic tie breaker, like the glob loader currently does. Detect directly read errors separately from empty matches.
+6. Missing required files and empty required globs fail. Optional only allows the glob to match nothing, it does not squelch configuration errors.
+7. Track the expansion stack across files and modules. Report import cycles. Cache parsing so that creative administration mistakes don't make configuration parsing nondeterministic.
+8. Reject duplicate bot definitions and report the location of both of them.
+9. Set limits on expansion, file count, and total configuration input bytes. 640KB ought to be enough for anyone.
+
+#### Parameterized modules (`import`):
+
+This will not be part of the first implementation of this new configuration parsing paradigm as it is going to be fairly complicated in practice. However I want to specify how this works from the configuration file standpoint ahead of time. This will ship after v2 ships and initial feedback comes in.
+
+Anubis will ship a set of parameterized modules that allow administrators to use stable well-defined names for their configuration instead of having to copy in filenames. The difference is that instead of administrators having to pick between the different levels of [`ai-block`](https://github.com/TecharoHQ/anubis/tree/main/data/meta) in their configuration, they can instead pick a preset in their configuration file:
+
+```hcl
+policy {
+  import "builtin:ai-block" {
+    preset = "aggressive"
+  }
+}
+```
+
+The exact body of what each policy preset would take is defined by the implementation of that module, but would likely result in the raw body being passed directly to the logic for that module.
+
+### Environment variables
+
+Right now a significant number of Anubis settings are in environment variables. For ease of migration (and administrator convenience in the default configuration file), some of these should be maintained. One of the great parts of HCL is that it has the ability to define functions, so we can just add an `env` function that behaves like we want:
+
+```hcl
+server {
+  bind = env("BIND", ":8923")
+}
+
+proxy {
+  target = env("TARGET")
+}
+```
+
+In this case `server.bind` would be set to the contents of the `BIND` envvar and if that is unset fall back to `:8923`. If `TARGET` is not set, then configuration parsing would throw an error as you'd expect.
+
+### Secrets
+
+Secrets **MUST** remain outside the configuration file. However there are settings that do semantically need secret values to function. Historically this is a huge part of the envvar/policy file separation however this has not always been the case (EG: [https\://github.com/TecharoHQ/anubis/issues/1574](https://github.com/TecharoHQ/anubis/issues/1574)).
+
+In order to be more flexible to meet administrator needs, we need the ability to have secrets managed as high level values:
+
+```hcl
+secret "signing_key" {
+  credential = "signing-key" # systemd LoadCredential
+}
+
+secret "redis_password" {
+  file = "/run/secrets/redis-password" # mounted secret file}
+
+secret "geoip_license" {
+  env = "MAXMIND_LICENSE_KEY" # populated from envvars
+}
+```
+
+Which would then be used by dereferencing values in the `secret` namespace:
+
+```hcl
+jwt {
+  signing "ed25519" {
+    private_key = secret.signing_key
+  }
+}
+
+store "redis" {
+  address = "redis.internal:6379"
+  password = secret.redis_password
+}
+```
+
+Failing to define secrets used in places **MUST** result in diagnostics explaining what went wrong.
+
+### Local variables (early proposal)
+
+A root-level `locals` block lets administrators add variables that they repeat across rules and files. Local variables can be read with `local.name`. Each name has one immutable value per configuration load. Local variables are not part of the initial implementation of this feature and will be added after v2 ships and initial feedback comes in.
+
+As an example, say a site wants two rules to use different weights depending on which site this rule is used in:
+
+```hcl
+# /etc/anubis/common/policies.d/10-hosting-networks.hcl
+rule "hosting-networks" {
+  action = "WEIGH" # optional
+  asns {
+    match = local.hosting_asns
+  }
+  weight {
+    adjust = local.hosting_weight
+  }
+}
+```
+
+One site could have its locals defined like this:
+
+```hcl
+# /etc/anubis/gitea/conf.d/10-hosting-locals.hcl
+locals {
+  hosting_asns = [
+    13335,  # Cloudflare
+    136907, # Huawei
+    45102,  # Alibaba
+  ]
+  hosting_weight = 10
+}
+```
+
+But another site could have its locals defined like this:
+
+```hcl
+# /etc/anubis/blog/conf.d/10-hosting-locals.hcl
+locals {
+  hosting_asns = [
+    13335,  # Cloudflare
+    136907, # Huawei
+    45102,  # Alibaba
+    13238,  # Yandex
+  ]
+  hosting_weight = 30
+}
+```
+
+Locals are intended to be used similar to YAML anchors, but are allowed to work across files unlike the current implementation of YAML anchors. Locals are only allowed to be declared at the top level, but can be used at any other level. Local names **MUST** be unique across all configuration files. Locals **MUST** be literal strings, numbers, booleans, lists of those literals, and direct references to another local. Types must be validated at time of use. Forward references to locals **MUST** work, but resolving locals never changes policy order. Trusted local files see one instance scope. Built-ins and modules only receive their declared arguments. Overrides can use locals, but overrides cannot redefine locals. Credentials are not allowed in locals. Environment variable values are not allowed in locals. CEL expressions do not see local values.
+
+### Overrides (early proposal)
+
+The defaults for Anubis are rather inflexible. If an administrator wants to change the weight added to requests with a default rule, they have to make their own copy of the rule and do it the "hard way". Overrides are not part of the initial implementation of this feature and will be added after v2 ships and initial feedback comes in.
+
+Overrides let administrators override how rules work so that administrators can make choices relevant to their needs on a per-site basis. There are two kinds of overrides:
+
+1. `override`: change all the settings of a given rule or threshold as if that was defined there in the first place. This patches any settings the administrator wants to change.
+2. `disable`: remove a rule or threshold entirely as if it was not in the configuration to begin with.
+
+Overrides **MUST** be declared inside the scope of the top-level `override` block. Administrators can copy a declaration from builtin rules or other places into the block and edit it in place. Named replacements depend on stable rule identifiers.
+
+#### Resolution and precedence
+
+Overrides **MUST** follow these resolution and precedence rules:
+
+1. Override directives are only allowed in the root configuration or its root fragments. Policy fragments and module output cannot define overrides.
+2. Expand includes and instantiate all modules in order. Collect all children of each `override` block for a separate pass. Index original declarations depending on their values. Reject duplicate originals before applying changes.
+3. Require an explicit original for each overridden child. An implicit default does not create an override target. For named rules and thresholds, accept published builtins including any module output. A maching local rule cannot take over a retired built-in name.
+4. Replace the entire declaration at its original position. Preserve rule and threshold names. A `disable` directive removes the target and preserves the relative order of survivors.
+5. Apply ordinary defaults to replacement bodies. Validate the effective configuration and compile fresh identities as appropriate. Preserve the original source, expansion chain, and directive location for diagnostics.
+
+Directive placement and filename order never decide a conflict. If two overrides apply to the same rule, it's a configuration error. If a rule is both overridden and disabled, it's a configuration error.
+
+`disable` statements are only allowed in the scope of `override` blocks.
+
+#### `override` example
+
+For example, if you want to change the default weight of the `generic-browser` rule to be more forgiving:
+
+```hcl
+override {
+  rule "generic-browser" {
+    user_agent_regex = "Mozilla|Opera"
+    action           = "WEIGH"
+    weight {
+      adjust = 5
+    }
+  }
+}
+```
+
+#### `disable` example
+
+For example, if you want to outright disable one of the default rules:
+
+```hcl
+override {
+  disable "rule" "countries-with-aggressive-scrapers" {}
+}
+```
+
+## Diagnostics and administrator tooling
+
+Any and all diagnostics from the configuration parser must give administrators and developers enough information to determine what is wrong and how to fix it. The [HCL Go API](https://pkg.go.dev/github.com/hashicorp/hcl/v2) supports providing this context with filenames, line/column positions, and byte offsets. Range tags let you carry the location of each value through semantic checks, EG:
+
+```go
+type Challenge struct {
+    Algorithm       string    `hcl:"algorithm"`
+    Difficulty      int       `hcl:"difficulty"`
+    AlgorithmRange  hcl.Range `hcl:"algorithm,attr_value_range"`
+    DifficultyRange hcl.Range `hcl:"difficulty,attr_value_range"`
+}
+```
+
+Whatever internal diagnostic type is used internally needs an error code per fault, severity, summary, details, primary source range, related ranges, and the full expansion chain. This will be translated into [hcl.Diagnostic](https://pkg.go.dev/github.com/hashicorp/hcl/v2#Diagnostic) for terminal rendering. Additional related ranges will be rendered when necessary.
+
+For example, the output could look like this:
+
+```text
+Error [unknown_algorithm]  Unknown challenge algorithm
+  policies.d/20-browser.hcl:8:17
+  8 |   algorithm = "fasst"
+                    ^^^^^^^
+  Included from anubis.hcl:24
+  Suggested algorithm "fast"
+```
+
+### Configuration inspection
+
+Given that the Anubis configuration file is very complicated and only likely to get more complicated as time goes on, we need a way to inspect details about rules. As configuration spans more and more files you need to know where things come from. This will be implemented with the `anubis config explain` subcommand to give details like this:
+
+```text
+$ anubis config explain
+
+Configuration
+  /etc/anubis/anubis.hcl
+
+Included files
+  /etc/anubis/conf.d/10-server.hcl
+  /etc/anubis/conf.d/20-storage.hcl
+  /etc/anubis/policies.d/10-local.hcl
+  /etc/anubis/overrides.d/50-custom.hcl
+
+Imported modules
+  builtin:ai-block
+    mode = "aggressive"
+
+Policy
+  137 active rules
+    3 overridden
+    2 disabled
+
+Thresholds
+  5 active thresholds
+
+Storage
+  redis (overridden)
+
+Secrets
+  signing_key       systemd credential
+  redis_password    file
+
+```
+
+Or for details about a specific setting:
+
+```text
+$ anubis config explain store
+
+store "redis"
+
+  Defined at overrides.d/50-custom.hcl:4
+  Replaces store "memory" at anubis.hcl:12
+
+  address  = "redis.internal:6379"
+  password = secret.redis_password
+  db       = 0
+```
+
+Or a specific rule:
+
+```text
+$ anubis config explain rule.generic-browser
+
+Rule "generic-browser"
+
+  Status:    Overridden
+  Position:  137 of 137
+  Source:    overrides.d/10-browsers.hcl:5
+  Original:  builtin:meta/default-config.hcl:85
+
+  Changes
+    weight.adjust    10 -> 5
+
+  Effective configuration
+
+    rule "generic-browser" {
+      user_agent_regex = "Mozilla|Opera"
+      action           = "WEIGH"
+
+      weight {
+        adjust = 5
+      }
+    }
+```
+
+Or a local variable:
+
+```text
+$ anubis config explain local.signal_weight
+
+local.signal_weight = 5
+
+  Defined at conf.d/10-locals.hcl:4
+
+  Referenced by
+    rule.hosting-network.weight.adjust
+    rule.missing-user-agent.weight.adjust
+    rule.suspicious-browser.weight.adjust
+```
+
+Or evaluation order:
+
+```text
+$ anubis config explain policy
+
+POS   ACTION      NAME                  SOURCE
+  1   DENY        pathological-bot      builtin:rules/deny-pathological.hcl:3
+  2   DENY        domain-fronting       builtin:common/domain-fronting.hcl:7
+  3   ALLOW       monitoring            policies.d/10-local.hcl:1
+  4   WEIGH +5    suspicious-browser    policies.d/20-browser.hcl:8
+  5   WEIGH +10   generic-browser       builtin:meta/default-config.hcl:85
+
+DISABLED
+      WEIGH +10   aggressive-asns       overrides.d/10-browsers.hcl:3
+```
+
+This information is populated during configuration compilation, it just needs to be retained. A future extension could explain requests:
+
+```
+anubis explain \
+  --user-agent "Mozilla/5.0" \
+  --remote-address 192.0.2.15 \
+  --host git.example.com \
+  --path /explore/repos
+
+Illustrative output:
+
+Request
+  GET https://git.example.com/explore/repos
+  Remote address: 192.0.2.15
+  User-Agent: Mozilla/5.0
+
+Policy evaluation
+  SKIP    pathological-bot
+  SKIP    domain-fronting
+  SKIP    monitoring
+  MATCH   missing-accept-header       +5     total:  5
+  MATCH   missing-accept-language     +5     total: 10
+  MATCH   generic-browser            +10     total: 20
+
+Threshold evaluation
+  FALSE   minimal-suspicion
+  FALSE   mild-suspicion
+  FALSE   moderate-suspicion
+  TRUE    mild-proof-of-work
+
+Result
+  Action:     CHALLENGE
+  Algorithm:  fast
+  Difficulty: 4
+  Weight:     20
+```
+
+However this would not be required for the initial shipping of this feature.
+
+## CLI subcommands
+
+Anubis will migrate to using [subcommands](https://pkg.go.dev/github.com/google/subcommands) instead of the stdlib flag package by itself. If this becomes an administrative burden in testing, then evaluate something like Urfave's CLI package.
+
+Anubis will have the following subcommands:
+
+| Command                         | Contract                                                                                          |
+| :------------------------------ | :------------------------------------------------------------------------------------------------ |
+| anubis serve \--config FILE     | Start an instance using the selected configuration                                                |
+| anubis version                  | Print version without loading configuration                                                       |
+| anubis healthcheck              | Use the same resolved metrics endpoint as serve                                                   |
+| anubis extract-resources        | Export embedded assets and policy files                                                           |
+| anubis config validate          | Parse, expand, validate, and compile the configuration, such as when doing SIGHUP style reloading |
+| anubis config migrate           | Migrate the legacy configuration to HCL                                                           |
+| anubis config show \--effective | Print your entire resolved configuration whilst redacting secrets for making support easier       |
+| anubis config explain           | (after v2) Explain the evaluation order of where/why something is set                             |
+| anubis key generate             | (optional) credential generation for administrator setup                                          |
+
+### `anubis serve`
+
+The `serve` subcommand will parse configuration and launch Anubis like it does right now. The main difference is the flags it accepts:
+
+- `--config [path/to/file.hcl]`: The configuration Anubis loads on start. If none is specified then Anubis loads the default configuration from the data folder like it currently does.
+- `--help`: Give help for the Anubis serve command and reference the docs page on it.
+
+All legacy CLI flags/envvars **MUST** be removed.
+
+### `anubis version`
+
+Print the version of Anubis and/or any other version information as relevant (EG: botstopper commit hash). Also include the list of all challenge/check/store definitions that are supported.
+
+### `anubis healthcheck`
+
+Run regular health checks against the Anubis service and its metrics endpoint. The equivalent of current Anubis `anubis --healthcheck`.
+
+### `anubis extract-resources <path>`
+
+Extract embedded resources (data, static web files) to the given path. The equivalent of `anubis --extract-resources`.
+
+### `anubis config`
+
+Top level subcommand for configuration actions.
+
+### `anubis config validate`
+
+Parse, expand, validate, and compile the configuration. Return exit code 1 when it's invalid with an error message explaining why. This will be used for SIGHUP style configuration reloading.
+
+### `anubis config migrate`
+
+Parse a legacy configuration file with the v1 configuration file parser and then emit a composite configuration made out of every setting it has. This takes the following flags:
+
+- `--from <path/to/file.yaml>`: Location of the file to migrate from
+- `--to <path/to/file.hcl>`: Location of the file to migrate to
+
+This will recursively expand all of the existing definitions even though they will span multiple files. Standard error of that command **MUST** warn administrators of this and encourage them to separate things out into multiple configuration files. Documentation pages must be referenced for this.
+
+### `anubis config show`
+
+Parse and combine your configuration file into one big HCL document and print it to standard output. If you pass `--effective`, then secrets and other unique identifiers will be redacted in order to make support easier.
+
+### `anubis config explain`
+
+Parse and evaluate your configuration file so that things can be explained for administrators. See above section about configuration inspection for more information. This can be deferred until after the v2 launch as it will be really goddamn complicated.
+
+## Other breaking changes to slip in
+
+While we're making breaking changes, let's slip some things in that need to be done anyways:
+
+- Legacy pure JS challenges will be removed and the configuration migration step will move them to the appropriate `sha256` challenge level.
+
+## Implementation plan
+
+1. Base HCL experiments: Take [sakurajima](https://github.com/Xe/x/tree/master/cmd/sakurajima) and adapt it to have the same kind of include syntax as described in this document. Use this to learn more about how to properly annotate parsing errors so that the Anubis migration can be done cleanly.
+2. Move the existing configuration parsing and data folder to a `lib/config/v1` package. Update import directives and tests as appropriate.
+3. Implement parsing everything from a single HCL file. Use what was learned with sakurajima to figure out where the rough parts will be and move on from there.
+4. Move the current implementation of `cmd/anubis` to `cmd/anubis-v1`. Create a new `cmd/anubis` that uses subcommands/urfave CLI to scaffold the above subcommands. For the first steps only focus on `anubis version` and `anubis config validate`. `anubis config validate` will use the new v2 configuration parser to load and validate a given .hcl file.
+5. Implement `anubis extract-resources` by taking the logic from `cmd/anubis-v1` and putting it into testable units.
+6. Implement `anubis serve` by taking the logic from `cmd/anubis-v1` and putting it into testable units.
+7. Make the configuration in `anubis serve` support SIGHUP style reloading. This may end up being done by loading the new configuration in a separate goroutine and swapping the HTTP handler to that new anubis instance.
+8. Implement `anubis healthcheck` by taking the logic from `cmd/anubis-v1` and putting it into testable units.
+9. Implement composition via `include`. This will be the bulk of the implementation and will require the most testing.
+10. Implement environment variables. This will require additional testing.
+11. Implement secrets. This will require unique testing approaches for systemd LoadCredential.
+12. Implement the builtin tree and port over a few data files by hand for testing.
+13. Write so much documentation:
+    1. HCL syntax 101\.
+    2. Configuration migration guide for doing it by hand.
+    3. Update references for bot rules to be policy rules across the tree.
+    4. Figure out how to host the "legacy" documentation on a subdomain somehow.
+    5. Include syntax documentation
+14. Ensure that Anubis functions outside of a source checkout.
+15. Convert the existing builtin tree to HCL format.
+16. Transition packaging to handle the `anubis serve` command.
+17. Ensure that an Anubis docker image functions with existing environment variables for behaviour like target, bind, and ed25519 secrets.
+18. Ship a prerelease to get feedback on this change.
+19. Implement `anubis config migrate` and test against my production Anubis configuration files. Ask for complicated Anubis configs from friends and customers to add to the suite.
+    1. Start without comment support and then add it after v2 ships.
+    2. Convert nested CEL expressions into heredocs.
+    3. Add to the configuration migration guide about the tool. Note how much the veracity of the output should be trusted. Note that if you see divergences that you should file a bug with any/all configuration files that differ from what you expect.
+20. Adapt migration to read for imports of the `(data)` folder and convert them to the `builtin:` syntax for clarity instead of making a giant configuration file.
+21. Adapt other Anubis tooling for this new configuration flow.
+22. Ship a prerelease to get feedback.
+    1. Poke distro maintainers to get feedback from them.
+    2. Poke customers to get feedback from them.
+23. Roll a botstopper prerelease to get feedback from customers.
+24. Run a full manual release validation pass on all supported OSes.
+25. Run a full Gubal scan on all supported OSes.
+26. Fix feedback as appropriate.
+27. Do the big v2 landmine Go import path rewrite.
+28. Tag v2 and make sure it's pushed to **NOT** the `:latest` Docker tag so that users don't have things break instantly.
+29. Announce this publicly with a blogpost about the details of how this nonsense works so that Hacker News has catnip.
+30. Create specs and plans for `config explain`, `override`, and configuration modules.
+
+## Risks and mitigations
+
+This is probably one of the most visible changes that can be made to the project. As such, it comes with a lot of risks. Anubis generally considers the configuration to be part of the public API and any such breakage is a major version bump. However, it's worth it in this case because of the massive amount of utility that it will bring to everyone.
+
+| Risk                                                                                                                  | Impact   | Likelihood estimate | Mitigation                                                                                                                                                                                             |
+| :-------------------------------------------------------------------------------------------------------------------- | :------- | :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Existing environment only deployments start with the wrong upstream                                                   | Critical | High                | CI testing against existing documented docker compose settings and manual acceptance testing from users that use Anubis in this configuration                                                          |
+| Rule ordering changes enforcement                                                                                     | Critical | Medium              | Ordered traversal and comparison                                                                                                                                                                       |
+| Credentials appear in migration output or `config show` output                                                        | Critical | Medium              | Suppress sensitive data, this is why the `secret` block exists                                                                                                                                         |
+| Rewritten configuration file is not a semantic match to original configuration file                                   | Critical | High                | So much testing. Oh god, so much testing.                                                                                                                                                              |
+| Configuration grows into a general scripting environment                                                              | High     | Medium              | I mean it's probably going to end up that way, but if this is ever needed in practice then configuration becomes JSON output from a WebAssembly module or something.                                   |
+| Forcing administrators to migrate to the new configuration format proves to be too onerous in prerelease environments | High     | Medium              | If this comes to pass, add some fallback codepath that looks for the `POLICY_FNAME` envvar pointing to a YAML/JSON file and use the v1 configuration parser to load it.                                |
+| Maintaining two configuration parsers indefinitely                                                                    | Medium   | Low                 | When the v1 configuration parser is frozen, no more changes will be accepted to it. It will largely be there for reference. It may also be moved to a separate Go module to ensure it does not change. |
+
+Overall, I think this is worth the cost of implementation.
+
+## Appendicies
+
+Whilst working on this, I talked with an agent running GPT 6.3 Astra (low) and got a reference document that I gleaned from: https://gist.github.com/Xe/e6b44b00d42a1d5ecb944522ba0ae716.
+
+### Envvar \-\> configuration setting migrations
+
+The following table defines where configuration settings should end up from the existing envvars/flags:
+
+| Legacy variable              | Proposed destination or action                               |
+| :--------------------------- | :----------------------------------------------------------- |
+| BIND                         | server.bind                                                  |
+| BIND_NETWORK                 | server.network                                               |
+| BASE_PREFIX                  | server.base_prefix                                           |
+| PUBLIC_URL                   | server.public_url                                            |
+| METRICS_BIND                 | metrics.bind, preserving disabled metrics                    |
+| METRICS_BIND_NETWORK         | metrics.network                                              |
+| SOCKET_MODE                  | server.socket_mode and metrics.socket_mode for Unix sockets  |
+| TARGET                       | proxy.target or explicit auth-only mode                      |
+| TARGET_HOST                  | proxy.host                                                   |
+| TARGET_SNI                   | proxy.tls.server_name, including the legacy auto behavior    |
+| TARGET_INSECURE_SKIP_VERIFY  | proxy.tls.insecure_skip_verify                               |
+| TARGET_DISABLE_KEEPALIVE     | proxy.disable_keepalive                                      |
+| STRIP_BASE_PREFIX            | proxy.strip_base_prefix                                      |
+| COOKIE_DOMAIN                | cookies.domain                                               |
+| COOKIE_DYNAMIC_DOMAIN        | cookies.dynamic_domain                                       |
+| COOKIE_EXPIRATION_TIME       | cookies.expiration                                           |
+| COOKIE_PREFIX                | cookies.prefix                                               |
+| COOKIE_SECURE                | cookies.secure                                               |
+| COOKIE_HTTP_ONLY             | cookies.http_only                                            |
+| COOKIE_SAME_SITE             | cookies.same_site                                            |
+| COOKIE_PARTITIONED           | cookies.partitioned                                          |
+| DYNAMIC_COOKIE_SUFFIX        | cookies.dynamic_suffix                                       |
+| DIFFICULTY                   | challenge_defaults.difficulty                                |
+| DIFFICULTY_IN_JWT            | jwt.include_difficulty                                       |
+| JWT_RESTRICTION_HEADER       | jwt.restriction_header                                       |
+| REDIRECT_DOMAINS             | server.redirect_domains as a list                            |
+| USE_REMOTE_ADDRESS           | client_ip.use_remote_address                                 |
+| CUSTOM_REAL_IP_HEADER        | client_ip.header                                             |
+| XFF_STRIP_PRIVATE            | client_ip.strip_private                                      |
+| SLOG_LEVEL                   | logging.level                                                |
+| OG_PASSTHROUGH               | open_graph.enabled                                           |
+| OG_EXPIRY_TIME               | open_graph.ttl                                               |
+| OG_CACHE_CONSIDER_HOST       | open_graph.consider_host                                     |
+| WEBMASTER_EMAIL              | appearance.webmaster_email                                   |
+| FORCED_LANGUAGE              | appearance.language                                          |
+| SERVE_ROBOTS_TXT             | robots_txt.enabled                                           |
+| PRESERVE_REFERER_QUERY_PARAM | server.preserve_referer_query_param                          |
+| POLICY_FNAME                 | Legacy migration input, then root configuration and includes |
+| HS512_SECRET                 | jwt signing secret reference                                 |
+| ED25519_PRIVATE_KEY_HEX      | jwt signing secret reference, hex seed encoding              |
+| ED25519_PRIVATE_KEY_HEX_FILE | File secret with the same encoding                           |
+| DEBUG_BENCHMARK_JS           | Explicit benchmark command or development-only option        |
+| HEALTHCHECK                  | healthcheck command                                          |
+| EXTRACT_RESOURCES            | extract-resources command                                    |
+| VERSION                      | version command                                              |
