@@ -54,8 +54,8 @@ require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
 	github.com/Songmu/gitconfig v0.2.2 // indirect
-	github.com/TecharoHQ/yeet v0.13.0 // indirect
-	github.com/Xe/erofs v0.6.1 // indirect
+	github.com/TecharoHQ/yeet v0.14.0 // indirect
+	github.com/Xe/erofs v0.8.0 // indirect
 	github.com/a-h/parse v0.0.42 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
