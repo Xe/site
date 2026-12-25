@@ -268,7 +268,8 @@ secret "signing_key" {
 }
 
 secret "redis_password" {
-  file = "/run/secrets/redis-password" # mounted secret file}
+  file = "/run/secrets/redis-password" # mounted secret file
+}
 
 secret "geoip_license" {
   env = "MAXMIND_LICENSE_KEY" # populated from envvars
