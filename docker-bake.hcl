@@ -1,9 +1,6 @@
 variable "ALPINE_VERSION" { default = "edge" }
 variable "DENO_SHA" { default = "6ef38d16cbe99c3d610576b56aaa9ede9d988e8a2e5c1ed9c9d502e3167ef758" }
 variable "DENO_VERSION" { default = "2.9.3" }
-variable "DHALL_VERSION" { default = "1.42.2" }
-variable "DHALL_JSON_VERSION" { default = "1.7.12" }
-variable "DHALL_JSON_SHA" { default = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
 variable "FONTS_SHA" { default = "2d96002c16d611fe8498a71c0b44362b4a98e18023cce34e7e37f581f34def22" }
 variable "FONTS_VERSION" { default = "20250421" }
 variable "GO_VERSION" { default = "1.25" }
@@ -33,8 +30,6 @@ target "xesite" {
   args = {
     ALPINE_VERSION = null
     DENO_VERSION = null
-    DHALL_VERSION = null
-    DHALL_JSON_VERSION = null
     FONTS_VERSION = null
     GO_VERSION = null
     TYPST_VERSION = null

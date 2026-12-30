@@ -20,7 +20,8 @@ jobs:
         with:
           go-version: stable
 
-      - uses: dhall-lang/setup-dhall@6b28be8f2912e67dd49585759e165ef53e4f7518 # v4.4.0
+      - run: go run ./cmd/xesitectl config fmt --check
+      - run: go run ./cmd/xesitectl config validate
       - uses: denoland/setup-deno@e95548e56dfa95d4e1a28d6f422fafe75c4c26fb # v2
       - uses: typst-community/setup-typst@48aeee7543d37f01afd1ffb27307dc277387ba13 # v4.3.1
 

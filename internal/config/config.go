@@ -1,142 +1,109 @@
 package config
 
-import (
-	"encoding/json"
-	"os/exec"
-)
-
-var (
-	dhallToJSONBin string
-)
-
-func init() {
-	var err error
-	dhallToJSONBin, err = exec.LookPath("dhall-to-json")
-	if err != nil {
-		panic(err)
-	}
-}
-
-func Load(fname string) (*Config, error) {
-	cmd := exec.Command(dhallToJSONBin, "--file", fname)
-
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-
-	var result Config
-	if err := json.Unmarshal(out, &result); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
-}
-
 type Config struct {
-	Characters         []Character          `json:"characters" dhall:"characters"`
-	ClackSet           []string             `json:"clackSet" dhall:"clackSet"`
-	ContactLinks       []Link               `json:"contactLinks" dhall:"contactLinks"`
-	JobHistory         []Job                `json:"jobHistory" dhall:"jobHistory"`
-	NotableProjects    []NotableProjects    `json:"notableProjects" dhall:"notableProjects"`
-	Port               int                  `json:"port" dhall:"port"`
-	Pronouns           []Pronouns           `json:"pronouns" dhall:"pronouns"`
-	SeriesDescriptions []SeriesDescriptions `json:"seriesDescriptions" dhall:"seriesDescriptions"`
-	Signalboost        []Signalboost        `json:"signalboost" dhall:"signalboost"`
-	WebMentionEndpoint string               `json:"webMentionEndpoint" dhall:"webMentionEndpoint"`
-	Resume             Resume               `json:"resume" dhall:"resume"`
+	Characters         []Character          `json:"characters" cty:"characters"`
+	ClackSet           []string             `json:"clackSet" cty:"clack_set"`
+	ContactLinks       []Link               `json:"contactLinks" cty:"contact_links"`
+	JobHistory         []Job                `json:"jobHistory" cty:"job_history"`
+	NotableProjects    []NotableProjects    `json:"notableProjects" cty:"notable_projects"`
+	Port               int                  `json:"port" cty:"port"`
+	Pronouns           []Pronouns           `json:"pronouns" cty:"pronouns"`
+	SeriesDescriptions []SeriesDescriptions `json:"seriesDescriptions" cty:"series_descriptions"`
+	Signalboost        []Signalboost        `json:"signalboost" cty:"signalboost"`
+	WebMentionEndpoint string               `json:"webMentionEndpoint" cty:"web_mention_endpoint"`
+	Resume             Resume               `json:"resume" cty:"resume"`
 }
 
 type Pronouns struct {
-	Accusative           string `json:"accusative" dhall:"accusative"`
-	Nominative           string `json:"nominative" dhall:"nominative"`
-	Possessive           string `json:"possessive" dhall:"possessive"`
-	PossessiveDeterminer string `json:"possessiveDeterminer" dhall:"possessiveDeterminer"`
-	Reflexive            string `json:"reflexive" dhall:"reflexive"`
-	Singular             bool   `json:"singular" dhall:"singular"`
+	Accusative           string `json:"accusative" cty:"accusative"`
+	Nominative           string `json:"nominative" cty:"nominative"`
+	Possessive           string `json:"possessive" cty:"possessive"`
+	PossessiveDeterminer string `json:"possessiveDeterminer" cty:"possessive_determiner"`
+	Reflexive            string `json:"reflexive" cty:"reflexive"`
+	Singular             bool   `json:"singular" cty:"singular"`
 }
 
 type Character struct {
-	DefaultPose string   `json:"defaultPose" dhall:"defaultPose"`
-	Description string   `json:"description" dhall:"description"`
-	Name        string   `json:"name" dhall:"name"`
-	Pronouns    Pronouns `json:"pronouns" dhall:"pronouns"`
-	StickerName string   `json:"stickerName" dhall:"stickerName"`
-	Stickers    []string `json:"stickers" dhall:"stickers"`
+	DefaultPose string   `json:"defaultPose" cty:"default_pose"`
+	Description string   `json:"description" cty:"description"`
+	Name        string   `json:"name" cty:"name"`
+	Pronouns    Pronouns `json:"pronouns" cty:"pronouns"`
+	StickerName string   `json:"stickerName" cty:"sticker_name"`
+	Stickers    []string `json:"stickers" cty:"stickers"`
 }
 
 type Link struct {
-	Description string `json:"description" dhall:"description"`
-	Title       string `json:"title" dhall:"title"`
-	URL         string `json:"url" dhall:"url"`
+	Description string `json:"description" cty:"description"`
+	Title       string `json:"title" cty:"title"`
+	URL         string `json:"url" cty:"url"`
 }
 
 type Location struct {
-	City            string `json:"city" dhall:"city"`
-	Country         string `json:"country" dhall:"country"`
-	Remote          bool   `json:"remote" dhall:"remote"`
-	StateOrProvince string `json:"stateOrProvince" dhall:"stateOrProvince"`
+	City            string `json:"city" cty:"city"`
+	Country         string `json:"country" cty:"country"`
+	Remote          bool   `json:"remote" cty:"remote"`
+	StateOrProvince string `json:"stateOrProvince" cty:"state_or_province"`
 }
 
 type Company struct {
-	Defunct  bool     `json:"defunct" dhall:"defunct"`
-	Location Location `json:"location" dhall:"location"`
-	Name     string   `json:"name" dhall:"name"`
-	Tagline  string   `json:"tagline" dhall:"tagline"`
-	URL      string   `json:"url" dhall:"url"`
+	Defunct  bool     `json:"defunct" cty:"defunct"`
+	Location Location `json:"location" cty:"location"`
+	Name     string   `json:"name" cty:"name"`
+	Tagline  string   `json:"tagline" cty:"tagline"`
+	URL      string   `json:"url" cty:"url"`
 }
 
 type Salary struct {
-	Amount   int    `json:"amount" dhall:"amount"`
-	Currency string `json:"currency" dhall:"currency"`
-	Per      string `json:"per" dhall:"per"`
-	Stock    *Stock `json:"stoc,omitempty" dhall:"stoc,omitempty"`
+	Amount   int    `json:"amount" cty:"amount"`
+	Currency string `json:"currency" cty:"currency"`
+	Per      string `json:"per" cty:"per"`
+	Stock    *Stock `json:"-" cty:"stock"`
 }
 
 type Stock struct {
-	Amount       int    `json:"amount" dhall:"amount"`
-	CliffYears   int    `json:"cliffYears" dhall:"cliffYears"`
-	Kind         string `json:"kind" dhall:"kind"`
-	Liquid       bool   `json:"liquid" dhall:"liquid"`
-	VestingYears int    `json:"vestingYears" dhall:"vestingYears"`
+	Amount       int    `json:"amount" cty:"amount"`
+	CliffYears   int    `json:"cliffYears" cty:"cliff_years"`
+	Kind         string `json:"kind" cty:"kind"`
+	Liquid       bool   `json:"liquid" cty:"liquid"`
+	VestingYears int    `json:"vestingYears" cty:"vesting_years"`
 }
 
 type Job struct {
-	Company        Company    `json:"company" dhall:"company,omitempty"`
-	Contract       bool       `json:"contract" dhall:"contract"`
-	HideFromResume bool       `json:"hideFromResume" dhall:"hideFromResume"`
-	Highlights     []string   `json:"highlights" dhall:"highlights"`
-	Locations      []Location `json:"locations" dhall:"locations"`
-	Salary         Salary     `json:"salary" dhall:"salary,omitempty"`
-	StartDate      string     `json:"startDate" dhall:"startDate"`
-	Title          string     `json:"title" dhall:"title"`
-	DaysWorked     int        `json:"daysWorked,omitempty" dhall:"daysWorked,omitempty"`
-	EndDate        string     `json:"endDate,omitempty" dhall:"endDate,omitempty"`
-	LeaveReason    string     `json:"leaveReason,omitempty" dhall:"leaveReason,omitempty"`
-	DaysBetween    int        `json:"daysBetween,omitempty" dhall:"daysBetween,omitempty"`
+	Company        Company    `json:"company" cty:"company"`
+	Contract       bool       `json:"contract" cty:"contract"`
+	HideFromResume bool       `json:"hideFromResume" cty:"hide_from_resume"`
+	Highlights     []string   `json:"highlights" cty:"highlights"`
+	Locations      []Location `json:"locations" cty:"locations"`
+	Salary         Salary     `json:"salary" cty:"salary"`
+	StartDate      string     `json:"startDate" cty:"start_date"`
+	Title          string     `json:"title" cty:"title"`
+	DaysWorked     int        `json:"daysWorked,omitempty" cty:"days_worked"`
+	EndDate        string     `json:"endDate,omitempty" cty:"end_date"`
+	LeaveReason    string     `json:"leaveReason,omitempty" cty:"leave_reason"`
+	DaysBetween    int        `json:"daysBetween,omitempty" cty:"days_between"`
 }
 
 type NotableProjects struct {
-	Description string `json:"description" dhall:"description"`
-	Title       string `json:"title" dhall:"title"`
-	URL         string `json:"url" dhall:"url"`
+	Description string `json:"description" cty:"description"`
+	Title       string `json:"title" cty:"title"`
+	URL         string `json:"url" cty:"url"`
 }
 
 type SeriesDescriptions struct {
-	Details string `json:"details" dhall:"details"`
-	Name    string `json:"name" dhall:"name"`
+	Details string `json:"details" cty:"details"`
+	Name    string `json:"name" cty:"name"`
 }
 
 type Signalboost struct {
-	Links []Link   `json:"links" dhall:"links"`
-	Name  string   `json:"name" dhall:"name"`
-	Tags  []string `json:"tags" dhall:"tags"`
+	Links []Link   `json:"links" cty:"links"`
+	Name  string   `json:"name" cty:"name"`
+	Tags  []string `json:"tags" cty:"tags"`
 }
 
 type Resume struct {
-	Buzzwords           []string `json:"buzzwords" dhall:"buzzwords"`
-	Location            Location `json:"location" dhall:"location"`
-	Name                string   `json:"name" dhall:"name"`
-	NotablePublications []Link   `json:"notablePublications" dhall:"notablePublications"`
-	Tagline             string   `json:"tagline" dhall:"tagline"`
+	Buzzwords           []string `json:"buzzwords" cty:"buzzwords"`
+	Location            Location `json:"location" cty:"location"`
+	Name                string   `json:"name" cty:"name"`
+	NotablePublications []Link   `json:"notablePublications" cty:"notable_publications"`
+	Tagline             string   `json:"tagline" cty:"tagline"`
 }

@@ -28,18 +28,6 @@ RUN set -x \
   && curl -Lo iosevka.zip https://files.xeiaso.net/dl/iosevka-${FONTS_VERSION}.zip \
   && unzip -d /fonts iosevka.zip
 
-# dhall-json for configuration building
-FROM --platform=${BUILDPLATFORM} alpine:${ALPINE_VERSION} AS dhall-json
-ARG DHALL_VERSION=1.42.2
-ARG DHALL_JSON_VERSION=1.7.12
-RUN mkdir -p /app
-WORKDIR /app
-RUN set -x \
-  && apk add -U curl bzip2 ca-certificates \
-  && curl -L -o dhall-linux.tar.bz2 https://github.com/dhall-lang/dhall-haskell/releases/download/${DHALL_VERSION}/dhall-json-${DHALL_JSON_VERSION}-x86_64-linux.tar.bz2 \
-  && tar -xvjf dhall-linux.tar.bz2 \
-  && mv bin/dhall-to-json .
-
 # deno 
 FROM alpine:${ALPINE_VERSION} AS deno
 ARG DENO_VERSION=2.9.3
@@ -72,7 +60,6 @@ ENV TYPST_FONT_PATHS=/app/fonts
 
 COPY --from=build /app/bin/xesite /app/bin/xesite
 COPY --from=fonts /fonts /app/fonts
-COPY --from=dhall-json /app/dhall-to-json /usr/local/bin/dhall-to-json
 COPY --from=deno /app/deno /usr/local/bin/deno
 COPY --from=typst /app/typst /usr/local/bin/typst
 

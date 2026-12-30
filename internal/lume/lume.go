@@ -10,7 +10,6 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
-	"log"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -36,9 +35,8 @@ import (
 )
 
 var (
-	denoLocation        string
-	typstLocation       string
-	dhallToJSONLocation string
+	denoLocation  string
+	typstLocation string
 
 	_ fs.FS = (*FS)(nil)
 
@@ -59,11 +57,6 @@ func init() {
 	}
 
 	typstLocation, err = exec.LookPath("typst")
-	if err != nil {
-		panic(err)
-	}
-
-	dhallToJSONLocation, err = exec.LookPath("dhall-to-json")
 	if err != nil {
 		panic(err)
 	}
@@ -236,9 +229,9 @@ func New(ctx context.Context, o *Options) (*FS, error) {
 		slog.Debug("future sight integration enabled")
 	}
 
-	conf, err := config.Load(filepath.Join(fs.repoDir, "config.dhall"))
+	conf, err := config.Load(filepath.Join(fs.repoDir, "config"))
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
 	fs.conf = conf
@@ -310,9 +303,9 @@ func (f *FS) Update(ctx context.Context) error {
 		siteCommit = ref.Hash().String()
 	}
 
-	conf, err := config.Load(filepath.Join(f.repoDir, "config.dhall"))
+	conf, err := config.Load(filepath.Join(f.repoDir, "config"))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	f.conf = conf
@@ -518,12 +511,16 @@ var seriesPageTemplate = template.Must(template.New("seriesPage.jsx.tmpl").Parse
 
 func (f *FS) buildResume(ctx context.Context) error {
 	t0 := time.Now()
-	wd := filepath.Join(f.repoDir, "dhall", "resume")
-	if err := run(ctx, wd, dhallToJSONLocation, "--file", "../resume.dhall", "--output", "resume.json"); err != nil {
+	wd := filepath.Join(f.repoDir, "resume")
+	data, err := json.Marshal(f.conf.Resume)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(wd, "resume.json"), data, 0644); err != nil {
 		return fmt.Errorf("failed to build resume config: %w", err)
 	}
 
-	if err := run(ctx, filepath.Join(f.repoDir, "dhall", "resume"), typstLocation, "compile", "resume.typ", "resume.pdf"); err != nil {
+	if err := run(ctx, filepath.Join(f.repoDir, "resume"), typstLocation, "compile", "resume.typ", "resume.pdf"); err != nil {
 		return fmt.Errorf("failed to build resume: %w", err)
 	}
 
@@ -531,7 +528,7 @@ func (f *FS) buildResume(ctx context.Context) error {
 		return fmt.Errorf("failed to create resume dir: %w", err)
 	}
 
-	if err := os.Rename(filepath.Join(f.repoDir, "dhall", "resume", "resume.pdf"), filepath.Join(f.repoDir, f.opt.StaticSiteDir, "src", "static", "resume", "resume.pdf")); err != nil {
+	if err := os.Rename(filepath.Join(f.repoDir, "resume", "resume.pdf"), filepath.Join(f.repoDir, f.opt.StaticSiteDir, "src", "static", "resume", "resume.pdf")); err != nil {
 		return fmt.Errorf("failed to move resume: %w", err)
 	}
 	dur := time.Since(t0)

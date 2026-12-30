@@ -20,15 +20,6 @@ fonts:
 
     SAVE ARTIFACT /fonts/ttf
 
-dhall-json:
-    FROM alpine:edge
-    RUN apk add -U curl bzip2 ca-certificates \
-     && curl -L -o dhall-linux.tar.bz2 https://github.com/dhall-lang/dhall-haskell/releases/download/1.42.0/dhall-json-1.7.12-x86_64-linux.tar.bz2 \
-     && tar -xvjf dhall-linux.tar.bz2 \
-     && mv bin/dhall-to-json .
-
-    SAVE ARTIFACT dhall-to-json
-
 build-patreon-saasproxy:
     FROM +deps
     COPY . .
@@ -68,7 +59,6 @@ xesite:
 
     COPY +build-xesite/xesite /app/xesite
     COPY +fonts/ttf /app/fonts
-    COPY +dhall-json/dhall-to-json /usr/local/bin/dhall-to-json
 
     CMD ["/app/xesite"]
 
@@ -78,4 +68,4 @@ xesite:
 
 all:
     BUILD --platform=linux/amd64 +xesite
-    BUILD --platform=linux/amd64 +patreon-saasproxy 
+    BUILD --platform=linux/amd64 +patreon-saasproxy

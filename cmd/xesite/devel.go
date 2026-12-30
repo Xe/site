@@ -73,6 +73,7 @@ func rebuildOnChange(fs *lume.FS) {
 	}
 
 	dirs, err := findDirectories("./lume")
+	dirs = append(dirs, "./config")
 	if err != nil {
 		log.Fatal(err)
 	}

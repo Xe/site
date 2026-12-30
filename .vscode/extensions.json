@@ -1,7 +1,7 @@
 {
   "recommendations": [
     "unifiedjs.vscode-mdx",
-    "dhall.dhall-lang",
+    "hashicorp.hcl",
     "denoland.vscode-deno",
     "bradlc.vscode-tailwindcss",
     "ronnidc.nunjucks",
