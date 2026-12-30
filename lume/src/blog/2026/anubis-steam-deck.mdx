@@ -1,0 +1,306 @@
+---
+title: "How to install Anubis on SteamOS"
+desc: "This does make sense, trust me. There's a reason for all this."
+date: 2026-12-30
+hero:
+  ai: "Photo by Xe Iaso, processed into shapes with Primitive"
+  file: "anubis-deck"
+  prompt: "A Steam Deck showing the Anubis documentation site"
+  social: false
+---
+
+It's Friday afternoon. RAM costs as much as a human kidney and you need to launch or die. The only machine you have lying around with enough RAM to run production is your Steam Deck for some reason.
+
+You have made many decisions that have led you to this point. The proofs of their correctness are trivial and thus left as an exercise for the reader.
+
+Your website goes live and users start to hit it. This should be a massive win, but the second wave begins and AI scrapers descend upon it in droves. Your Steam Deck's fan is screaming. You reach for [Anubis](https://anubis.techaro.lol) and run into a small problem:
+
+```text
+(deck@samus ~)$ sudo touch /usr/bin/anubis
+[sudo] password for deck:
+touch: cannot touch '/usr/bin/anubis': Read-only file system
+```
+
+SteamOS is an immutable system. How do you install Anubis?
+
+## Reality is mutable
+
+In a pinch you can "just" (but probably should not) [crack the readonly seal](https://steamcommunity.com/app/1675200/discussions/0/3186865924603476394/) and install Anubis with pacman. Out of the box you'd get this version of Anubis:
+
+```text
+(deck@samus ~)$ pacman -Ss anubis
+extra-3.9/anubis 1.25.0-1
+    Reverse proxy to protect against scraper bots
+```
+
+I cut [v1.25.0](https://github.com/TecharoHQ/anubis/releases/tag/v1.25.0) back in February right before [I went on medical leave](https://xeiaso.net/notes/2026/life-update-medical-leave/) (I'm fine btw). There's been [a lot of work and improvements since then](https://anubis.techaro.lol/docs/CHANGELOG). But even if that package was [up to date](https://github.com/TecharoHQ/anubis/releases/tag/v1.29.1) you probably still wouldn't want to do this because it would be wiped away the next time you updated SteamOS.
+
+SteamOS keeps two copies of itself around, A and B. When A is active, updates are installed into B's slot and then you reboot into it. If the update into B fails, it marks it as bad and rolls back to A. This is a great property to have for servers that you also use to play video games. But the new image you updated to doesn't have the stuff you installed by hand into the old one's `/usr` partition.
+
+This kind of immutability is a two-edged sword in practice. I've been in love with this way of thinking about Linux servers since my first dose of [CoreOS](https://fedoraproject.org/coreos/) back when [fleet](https://github.com/coreos/fleet) was a thing and chasing that high ever since. It means that your system is incredibly predictable and stable, but how do you ship updates to third party software without having to crack open that readonly seal while still leaving `/usr/bin/anubis` a normal program that systemd can manage as you'd expect?
+
+## Immutable systems are like ogres, they have layers
+
+What if you "just" layered the extra files on top of the base system like you would if everything was in Docker? This is the magic of [systemd system extensions](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html). They are additional `/usr` folders that get layered on top of your immutable system image. Each of those layers stays readonly, but they get combined by the OS using the same OverlayFS mechanism Docker uses and the end result is practical controlled mutability.
+
+As an example, here's how you would make a `hello` system extension that adds `/usr/bin/hello-extension` to print `Hello, world!`. In the end you need only two files:
+
+```text
+mkdir -p hello/usr/{bin,lib/extension-release.d}
+
+cat > hello/usr/lib/extension-release.d/extension-release.hello <<'EOF'
+ID=_any
+VERSION_ID=_any
+EOF
+
+cat > hello/usr/bin/hello-extension <<'EOF'
+#!/usr/bin/env bash
+echo "Hello, world!"
+EOF
+chmod +x hello/usr/bin/hello-extension
+```
+
+<Conv name="Mara" mood="hacker">
+  Make sure that `extension-release.hello` file matches the name of the folder
+  or older versions of `systemd-sysext` could have issues with it.
+</Conv>
+
+Then copy that folder to `/var/lib/extensions` on your Steam Deck and activate it:
+
+```text
+sudo mkdir -p /var/lib/extensions
+sudo cp -r hello /var/lib/extensions/
+sudo systemd-sysext refresh --always-refresh=true
+$ command -v hello-extension
+/usr/bin/hello-extension
+
+$ hello-extension
+Hello, world!
+```
+
+Now to uninstall it you just delete the folder:
+
+```text
+sudo rm -rf /var/lib/extensions/hello
+sudo systemd-sysext refresh --always-refresh=true
+```
+
+And the command is gone!
+
+```text
+$ hello-extension
+-bash: hello-extension: command not found
+```
+
+We never cracked open the readonly seal, wrote to `/usr/bin`, dealt with a package manager, or anything complicated. We just copied files into `/var/lib/extensions` and told systemd to figure itself out and it did. Uninstalling was just removing those files and then the system acts like they were never there.
+
+## Installing Anubis
+
+From here you can use the same basic logic to install Anubis on your Steam Deck with the fan louder than a jet engine made out of other jet engines. Anubis has shipped as a system extension for a while, so you can grab the system extension from [the latest release](https://github.com/TecharoHQ/anubis/releases/tag/v1.29.1) and install it that way. For performance reasons I ship it as a filesystem image (EROFS, likely the same format your Android phone uses for its updates), but it's basically the same experience as copying a folder around:
+
+```text
+sudo mkdir -p /var/lib/extensions
+wget https://github.com/TecharoHQ/anubis/releases/download/v1.29.1/anubis_1.29.1_amd64_sysext.raw
+sudo install -m 0644 anubis_1.29.1_amd64_sysext.raw /var/lib/extensions/
+sudo systemd-sysext refresh --always-refresh=true
+command -v anubis
+```
+
+<Conv name="Mara" mood="hacker">
+  If you're lucky enough to have a Steam Frame, switch `amd64` to `arm64`!
+</Conv>
+
+Then you can configure Anubis according to the [native package installation instructions](https://anubis.techaro.lol/docs/admin/native-install):
+
+```text
+sudo mkdir -p /etc/anubis
+sudo wget -O /etc/anubis/main.botPolicies.yaml https://raw.githubusercontent.com/TecharoHQ/anubis/refs/tags/v1.29.1/data/botPolicies.yaml
+
+sudo tee /etc/anubis/main.env >/dev/null <<'EOF'
+BIND=:8239
+BIND_NETWORK=tcp
+DIFFICULTY=4
+METRICS_BIND=[::1]:8240
+METRICS_BIND_NETWORK=tcp
+POLICY_FNAME=/etc/anubis/main.botPolicies.yaml
+TARGET=http://localhost:3000
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl start anubis@main.service
+systemctl is-active anubis@main.service
+curl -i 'http://[::1]:8239/'
+```
+
+If your SaaS application isn't running on port 3000, fix the `.env` file so it points to the right place. Depending on your policy, you may get a challenge page!
+
+Once you've pointed the ingress at port `8239` on your Deck's WiFi IP address (again, exercise for the reader), open the public URL in a browser and make sure you can get all the way through to your app. Check the journal as well:
+
+```text
+sudo journalctl -fu anubis@main.service
+```
+
+You can now proceed with what really matters: changing the world via the production and publication of business to business software as a service from which unstructured data is generated and mined for business insights to guide future development.
+
+### Starting Anubis at boot
+
+In a normal world you "just" run `systemctl enable anubis@main.service` and call it a day. This doesn't work in this brave new world of controlled mutability. The `anubis@.service` file doesn't exist in the main system image, it's in the extension image. Enabling it naively can create a symlink to a file that doesn't exist yet, causing a circular dependency at boot time. This can make your system refuse to boot and is a huge pain to diagnose in anger.
+
+My workaround is to have `systemd-sysext.service` queue a start job for Anubis after it merges extensions:
+
+```text
+sudo mkdir -p /etc/systemd/system/systemd-sysext.service.d/
+
+sudo tee /etc/systemd/system/systemd-sysext.service.d/99-anubis-main.conf >/dev/null <<'EOF'
+[Service]
+ExecStartPost=/usr/bin/systemctl --no-block start anubis@main.service
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now systemd-sysext.service
+```
+
+<Conv name="Mara" mood="hacker">
+  That `--no-block` bit ensures that `systemd-sysext` finishes starting as soon
+  as possible so the system can finish booting as fast as possible. Anubis will
+  start in the background.
+</Conv>
+
+When you can afford the downtime, reboot the Deck. Make sure that the extension came back, the service started, and your public URL still works:
+
+```text
+systemd-sysext status
+systemctl is-active anubis@main.service
+```
+
+### Ripping Anubis out again
+
+Once you get your seed round to afford more server RAM and move production elsewhere, you can undo this hacky workaround and remove Anubis from your Steam Deck:
+
+```text
+sudo systemctl stop anubis@main.service
+sudo rm /etc/systemd/system/systemd-sysext.service.d/99-anubis-main.conf
+sudo systemctl daemon-reload
+sudo mv /var/lib/extensions/anubis_1.29.1_amd64_sysext.raw ./anubis.raw.disabled
+sudo systemd-sysext refresh --always-refresh=true
+```
+
+Make sure to take a backup of the configuration in `/etc/anubis`!
+
+## Yeeting your own extensions into prod
+
+The big difference between that contrived `hello` extension and the full blown Anubis release is mostly packaging. I believe that systems like CoreOS ended up failing in practice because that packaging story wasn't very well figured out. In order to experiment with what I think is the right way to do this, I added the ability to build system extensions in [yeet](https://github.com/TecharoHQ/yeet) a while back.
+
+Here's what a `yeetfile` for building a HTTP debugging tool looks like:
+
+```js
+// yeetfile.js
+
+const image = sysext.build({
+  name: "httpdebug",
+  description: "HTTP protocol debugger",
+  homepage: "https://within.website",
+  license: "CC0",
+
+  documentation: {
+    LICENSE: "LICENSE",
+  },
+
+  build: ({ bin, systemd }) => {
+    $`go build -o ${bin}/httpdebug ./cmd/httpdebug`;
+    file.install(
+      "./cmd/httpdebug/httpdebug.service",
+      `${systemd}/httpdebug.service`,
+    );
+  },
+});
+```
+
+<Conv name="Mara" mood="hacker">
+  If this syntax looks vaguely like Nix to you: that's because it was inspired
+  by Nix!
+</Conv>
+
+The `build` function compiles the program into the right place, copies over the systemd service, and yeet copies over the license to `/usr/share/doc/httpdebug/LICENSE`. If you wanted to change this to being a Debian package, the difference is trivial:
+
+```diff
+-const image = sysext.build({
++const image = deb.build({
+```
+
+## Dissecting the extension
+
+If you want to poke around at `httpdebug` without installing it, you can grab it from [GitHub releases](https://github.com/Xe/x/releases/tag/v1.32.0) and dissect it with `systemd-dissect` or mount it with [erofsfuse](https://packages.fedoraproject.org/pkgs/erofs-utils/erofs-fuse/):
+
+```text
+$ wget https://github.com/Xe/x/releases/download/v1.32.0/httpdebug_1.32.0_amd64.raw
+$ sudo systemd-dissect ./httpdebug_1.32.0_amd64.raw
+$ mkdir mount
+$ erofsfuse ./httpdebug_1.32.0_amd64.raw mount/
+$ find mount/usr -type f
+
+$ cat mount/usr/lib/extension-release.d/extension-release.httpdebug
+ID=_any
+VERSION_ID=_any
+EXTENSION_RELOAD_MANAGER=1
+ARCHITECTURE=x86-64
+```
+
+The only major difference between this and the `hello` example is the last two lines that tell systemd to reload its configuration (equivalent to `systemctl daemon-reload`) and that this image is intended for x86_64 systems. That `ID=_any` bit tells systemd to not compare the extension's `ID=` field to the `ID=` field of `/etc/os-release`. This is fine for my software (and Anubis) because I build everything as static binaries to make support easier. If you build dynamically linked executable files and distribute them as `ID=_any` extensions, you may end up having a bad time. Consider your life decisions as appropriate.
+
+When you're done looking around, you can unmount it:
+
+```text
+fusermount -u ./mount
+```
+
+## But why though?
+
+<Conv name="Aoi" mood="wut">
+  I mean I guess this is cool from a theoretical standpoint, but why should I do
+  this?
+</Conv>
+
+Let's say for the sake of argument that I ship you a VM image that has Anubis already installed. Let's also say the day after you set up that VM a bug gets fixed in Anubis. Which parts of that VM should I have to rebuild? Which parts should you have to trust me to replace?
+
+I'd like to send you just one file: the new build of Anubis. You should be able to inspect that image and run the build command yourself to prove that nothing is tampered with. When I screw up, you should be able to roll back by replacing that new file with the old file and restart the service.
+
+This is why I've been actively researching what a "native systemd" flow would look like for an immutable Linux distribution. I want to ship the OS and its programs on different schedules and leave the machine owner's decisions up to them. I want to chase that CoreOS high I got so many years ago but go even farther than CoreOS did.
+
+<Conv name="Mara" mood="hacker">
+  If you want to experiment with a fully immutable flow,
+  [mkosi](https://github.com/systemd/mkosi) with very little configuration can
+  get you to a somewhat usable result with about an hour or two of reading
+  documentation.
+</Conv>
+
+Hopefully by the time I have things figured out I'll have a good story for that automatically starting services on boot bit. At some level yes I did just spend an entire blogpost telling you how easy package management is and then made you write a super hacky workaround to ensure a single service starts on boot.
+
+The devil for this is in the details though. What happens when two extensions fight over the same path? If a new version of Anubis [changes the configuration format](https://github.com/TecharoHQ/anubis/issues/2195), what good is rolling back to the old version? Who gets to publish images? How do you trust them? How do you update them?
+
+How do you do all that without manual human intervention?
+
+## A stealth mountain of what is to come
+
+That last question is the one that's been eating up the majority of my time hacking on my distribution. As a [stealth mountain](https://slate.com/culture/2012/01/stealth-mountain-the-twitter-bot-devoted-to-a-single-grammatical-error.html) for what I'm playing around with in production, here's an abridged look at what `systemd-dissect` sees for one of my prototype implementations for [my homelab's HTTP ingress layer](<https://xeiaso.net/blog/2024/homelab-v2/#:~:text=Using%20ingressd%20(why%20would%20you%20do%20this%20to%20yourself)>):
+
+```text
+$ sudo systemd-dissect /var/lib/extensions/ingressd.raw
+...
+DESIGNATOR       FSTYPE                 VERITY
+root             erofs                  signed
+root-verity      DM_verity_hash         -
+root-verity-sig  verity_hash_signature  -
+```
+
+That first partition is an erofs image as normal with the actual software and systemd configuration, but the second and third ones are where the difficulty really comes in with [dm-verity](https://wiki.archlinux.org/title/Dm-verity) and its corresponding signature. This lets me have many more interesting questions in the mix such as whose signatures should this machine accept?
+
+When I get those details ironed out, I want to use this as the basis for the Anubis/BotStopper VM appliance/dashboard with a UI and clicky buttons. In the meantime if you try this on your own immutable Linux machine, I'd love to hear what you've installed and what broke when you rebooted.
+
+Just be sure to not run those `systemd-sysext` commands on a Linux machine with a mutable `/usr` folder because it will become immutable until you remove the extensions. This will manifest as your system package manager being very confused and it _will_ take you a half an hour or so to figure out what went wrong.
+
+<Conv name="Cadey" mood="coffee">
+  Ask me how I know.
+</Conv>
+
+Happy new year, all!
